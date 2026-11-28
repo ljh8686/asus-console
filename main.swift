@@ -367,6 +367,12 @@ enum LoginItem {
 }
 
 // MARK: - 与 MHelper 偏好兼容（MHelper 已停用；写回防止其残留值作乱）
+enum ModeMap {
+    // ASUS WMI thermal policy: 0 = Balanced, 1 = Turbo(overboost), 2 = Silent
+    static func fw(_ ui: Int) -> Int { [2, 0, 1][min(2, max(0, ui))] }
+    static func ui(_ fw: Int) -> Int { [1, 2, 0][min(2, max(0, fw))] }
+}
+
 enum MHelperPrefs {
     static let d = UserDefaults(suiteName: "org.franciumos.mhelper.app")
     static func sync(mode: Int? = nil, kbd: Int? = nil, charge: Int? = nil, fn: Int? = nil) {
@@ -402,6 +408,15 @@ enum MHelperGuard {
             try? FileManager.default.moveItem(at: agentPlist, to: disabled)
         }
     }
+}
+
+func asusDbg(_ s: String) {
+    guard ProcessInfo.processInfo.environment["ASUS_DEBUG"] != nil else { return }
+    let url = URL(fileURLWithPath: "/tmp/asus_mode.log")
+    let line = "\(Date().timeIntervalSince1970) [\(getpid())] \(s)\n"
+    if let fh = try? FileHandle(forWritingTo: url) {
+        fh.seekToEndOfFile(); fh.write(line.data(using: .utf8)!); try? fh.close()
+    } else { try? line.write(to: url, atomically: true, encoding: .utf8) }
 }
 
 // MARK: - 监控 + 设置状态（持久化 + 策略守护）
@@ -447,8 +462,8 @@ final class Monitor: ObservableObject {
     init() {
         if let i = wmi.info() {
             caps = AsusCaps(features: i.features)
-            driverMode = i.mode; driverKbd = i.kbd
-            mode = (ud.object(forKey: "mode") as? Int) ?? i.mode
+            driverMode = ModeMap.ui(i.mode); driverKbd = i.kbd
+            mode = (ud.object(forKey: "mode") as? Int) ?? ModeMap.ui(i.mode)
             kbd = (ud.object(forKey: "kbd") as? Int) ?? max(0, min(3, i.kbd))
             if let c = ud.object(forKey: "charge") as? Int { charge = c }
             else { charge = (i.chargeLimit >= 20 && i.chargeLimit <= 100) ? i.chargeLimit : 100 }
@@ -458,6 +473,7 @@ final class Monitor: ObservableObject {
             if ud.object(forKey: "charge") == nil { ud.set(charge, forKey: "charge") }
             if ud.object(forKey: "fnLock") == nil, i.fnLock == 0 || i.fnLock == 1 { ud.set(fnLock, forKey: "fnLock") }
         }
+        asusDbg("INIT mode=\(mode) udMode=\(String(describing: ud.object(forKey: "mode"))) driverMode=\(driverMode) infoMode=\(wmi.info()?.mode ?? -9) features=\(String(format: "0x%llx", wmi.info()?.features ?? 0))")
         // 亮度（兼容早期偶发的字符串存储）
         level = readDouble("level", 1.0)
         warm = readDouble("warm", 0.0)
@@ -470,7 +486,7 @@ final class Monitor: ObservableObject {
             ud.set(true, forKey: "autostartInitialized")
         }
         autostart = LoginItem.isEnabled
-        MHelperPrefs.sync(mode: mode, kbd: kbd, charge: charge, fn: fnLock ? 1 : 0)
+        MHelperPrefs.sync(mode: ModeMap.fw(mode), kbd: kbd, charge: charge, fn: fnLock ? 1 : 0)
         sample()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.sample() }
     }
@@ -485,7 +501,7 @@ final class Monitor: ObservableObject {
     func setMode(_ v: Int) {
         let c = min(2, max(0, v))
         mode = c; ud.set(c, forKey: "mode")
-        _ = wmi.setThermal(c); MHelperPrefs.sync(mode: c); driverMode = c
+        let ok = wmi.setThermal(ModeMap.fw(c)); asusDbg("SETMODE ui=\(v)->fw\(ModeMap.fw(c)) ok=\(ok)"); MHelperPrefs.sync(mode: ModeMap.fw(c)); driverMode = c
     }
     func setKbd(_ v: Int) {
         let c = min(3, max(0, v))
@@ -546,7 +562,7 @@ final class Monitor: ObservableObject {
     func setDGPUDisabled(_ disabled: Bool) { _ = wmi.setDGPU(disabled ? 1 : 0) }
 
     func applySavedOnLaunch() {
-        if ud.object(forKey: "mode") != nil { _ = wmi.setThermal(mode); driverMode = mode }
+        if ud.object(forKey: "mode") != nil { let ok = wmi.setThermal(ModeMap.fw(mode)); asusDbg("APPLY ui=\(mode)->fw\(ModeMap.fw(mode)) ok=\(ok)"); driverMode = mode }
         if ud.object(forKey: "kbd") != nil { _ = wmi.setKbd(kbd) }
         if ud.object(forKey: "charge") != nil { _ = wmi.setCharge(charge) }
         if ud.object(forKey: "fnLock") != nil { _ = wmi.setFnLock(fnLock ? 1 : 0) }
@@ -561,9 +577,9 @@ final class Monitor: ObservableObject {
     func sample() {
         enforceTakeover()
         if let i = wmi.info() {
-            driverMode = i.mode; driverKbd = i.kbd
+            driverMode = ModeMap.ui(i.mode); driverKbd = i.kbd
             caps = AsusCaps(features: i.features)
-            if i.mode != mode { _ = wmi.setThermal(mode); MHelperPrefs.sync(mode: mode); driverMode = mode }
+            let want = ModeMap.fw(mode); asusDbg("SAMPLE fw=\(i.mode) ui=\(ModeMap.ui(i.mode)) mode=\(mode)"); if i.mode != want { let ok = wmi.setThermal(want); asusDbg("SAMPLE RESET fw->\(want) ok=\(ok)"); MHelperPrefs.sync(mode: want); driverMode = mode }
         }
         var size = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
         var cl = host_cpu_load_info_data_t()
