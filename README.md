@@ -1,0 +1,42 @@
+# ASUS 控制台（v2.0 · 原生 macOS）
+
+把原「ASUS 控制台」重写为**原生 macOS 界面**并把 **MHelper** 的全部受支持能力合并进来，成为本机控制的**唯一入口**。状态栏常驻，无 Dock 图标。
+
+## 功能
+- **性能 / 风扇模式**：静音 / 均衡 / 性能（WMI `sSetThermal` 0/1/2）。**每种模式在状态栏有独立图标**：🐢 静音 · ⊖ 均衡 · 🐇 性能（附中文名）。
+- **亮度 / 护眼**：全屏覆盖层软件调光（暗罩 + 暖色罩），白天 / 柔和 / 夜间三档；**主窗口与状态栏下拉面板都提供亮度滑条**，可拖动、也可悬停滚轮微调。覆盖层提升到屏幕保护器层级，可盖住菜单栏与输入法候选窗；空闲时自动隐藏系统光标。
+- **音量**：系统输出音量滑条 + 静音（AppleScript，兼容本机 SimpleHDA 虚拟声卡）；滑条支持悬停滚轮。
+- **键盘背光**：关 / 低 / 中 / 高（WMI `sSetKbd`）。
+- **Fn Lock**：功能键锁定（WMI `sSetFnLock`）。
+- **充电上限**：100% / 80% / 60%（WMI `sSetCharge`）。
+- **静默开机自启**：LaunchAgent（`~/Library/LaunchAgents/com.local.asusconsole.autostart.plist`），登录后台启动、不弹窗、不占 Dock。
+- **系统状态**：CPU / 内存 / 电池（2 秒刷新）。
+
+## 快捷键
+- 亮度：`⌃⌥↑` / `⌃⌥↓`
+- 性能模式：`⌃⌥→` / `⌃⌥←`
+
+## 合并 MHelper 说明（保持单控制源）
+- 保留内核驱动 `org.franciumos.mhelper.driver`（提供 `AsusWMIControl`，**勿删**）。
+- 停用 MHelper **GUI**：卸载并改名其 LaunchAgent 为 `org.franciumos.mhelper.app.plist.disabled`；App 运行时会自动退出 MHelper 进程。
+- 高级能力（独显 Eco / 键盘 RGB / 风扇曲线）按驱动 `features` 位（本机 `0x2099`）判断：本机型驱动未开放，故界面仅显示状态，不提供无效开关。
+
+## 构建 / 安装
+```sh
+cd "/Applications/软件开发/ASUS控制台-源码"
+bash 构建.sh          # swiftc 编译 + 打包 /Applications/ASUS控制台.app + ad-hoc 签名
+open -a "/Applications/ASUS控制台.app"
+```
+需 Xcode CommandLineTools（`swiftc`）。不要加 `-framework IOKit.ps`。
+
+## 已知限制
+- 风扇转速 / 温度：本机型 EC 不经 WMI 提供，无法读取。
+- 原生 PWM 亮度：NootedGreen 下 `IODisplaySetFloatParameter` 返回不支持，仍用覆盖层调光。
+- Fn+F4/F5 物理键在 EC/ATKD 层被消费，用户态收不到，使用 `⌃⌥` 组合替代。
+- HID 消费者通道需「输入监控」权限（当前 `IOHIDManagerOpen` 返回 NotPermitted），不影响 `⌃⌥` 热键。
+- 系统光标由 WindowServer 绘制在所有窗口之上，无法被覆盖层压暗，改为空闲 1.2s 后自动隐藏、移动即恢复。
+
+## 文件
+- `main.swift` — 全部逻辑（单文件 SwiftUI/AppKit）
+- `构建.sh` — 编译打包签名
+- `AppIcon.icns` / `icon.swift` — 图标
