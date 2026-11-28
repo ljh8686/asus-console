@@ -2,7 +2,7 @@
 # 重新构建 ASUS 控制台.app（需 Xcode CommandLineTools）
 # 单一控制源：合并 MHelper 全部受支持能力，原生 macOS 界面，状态栏常驻
 cd "$(dirname "$0")" || exit 1
-swiftc -O -parse-as-library main.swift -o ASUSConsole \
+swiftc -O -parse-as-library main.swift ClipboardManager.swift -o ASUSConsole \
   -framework SwiftUI -framework AppKit -framework IOKit -framework CoreGraphics -framework Combine -framework CoreAudio || exit 1
 APP="/Applications/ASUS控制台.app"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -18,8 +18,8 @@ cat > "$APP/Contents/Info.plist" <<'PL'
 <key>CFBundleExecutable</key><string>ASUSConsole</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.0</string>
-<key>CFBundleVersion</key><string>20</string>
+<key>CFBundleShortVersionString</key><string>2.2</string>
+<key>CFBundleVersion</key><string>22</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>CFBundleLocalizations</key><array><string>zh-Hans</string><string>en</string></array>
 <key>CFBundleAllowMixedLocalizations</key><true/>

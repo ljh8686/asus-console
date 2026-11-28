@@ -1,4 +1,4 @@
-# ASUS 控制台（v2.0 · 原生 macOS）
+# ASUS 控制台（v2.2 · 原生 macOS）
 
 把原「ASUS 控制台」重写为**原生 macOS 界面**并把 **MHelper** 的全部受支持能力合并进来，成为本机控制的**唯一入口**。状态栏常驻，无 Dock 图标。
 
@@ -25,10 +25,12 @@
 - **充电上限**：100% / 80% / 60%（WMI `sSetCharge`）。
 - **静默开机自启**：LaunchAgent（`~/Library/LaunchAgents/com.local.asusconsole.autostart.plist`），登录后台启动、不弹窗、不占 Dock。
 - **系统状态**：CPU / 内存 / 电池（2 秒刷新）。
+- **剪贴板历史**（参考 [Maccy](https://github.com/p0deje/Maccy)，MIT；按原生 API 自研轻量版）：自动记录复制的文字 / 图片 / 文件，支持去重、置顶、固定、删除、搜索；密码类（concealed）内容不记录；数据存本机 `Application Support/ASUS控制台/clipboard.json`。
 
 ## 快捷键
 - 亮度：`F4`（降）/ `F5`（增），或 `⌃⌥↑` / `⌃⌥↓`
 - 性能模式：`⌃⌥→` / `⌃⌥←`
+- 剪贴板快速面板：`⌃⌥V`（回车复制首项，点击任意条目复制）
 
 ## 合并 MHelper 说明（保持单控制源）
 - 保留内核驱动 `org.franciumos.mhelper.driver`（提供 `AsusWMIControl`，**勿删**）。
@@ -49,8 +51,10 @@ open -a "/Applications/ASUS控制台.app"
 - 全局快捷键用 Carbon `RegisterEventHotKey` 注册（**无需辅助功能/输入监控权限**）：`F4` 降低亮度、`F5` 增加亮度；另 `⌃⌥↑/↓` 调亮度、`⌃⌥←/→` 切性能模式。
 - HID 消费者通道需「输入监控」权限（当前 `IOHIDManagerOpen` 返回 NotPermitted），不影响 `⌃⌥` 热键。
 - 系统光标由 WindowServer 绘制在所有窗口之上，无法被覆盖层压暗，改为空闲 1.2s 后自动隐藏、移动即恢复。
+- 剪贴板「选择后自动粘贴」需要「辅助功能」权限（用 CGEvent 模拟 ⌘V）；未授权时仅把内容复制回剪贴板，回到目标应用按 ⌘V 粘贴。
 
 ## 文件
-- `main.swift` — 全部逻辑（单文件 SwiftUI/AppKit）
+- `main.swift` — 主逻辑（SwiftUI/AppKit）
+- `ClipboardManager.swift` — 剪贴板历史（轮询捕获 + 快速面板）
 - `构建.sh` — 编译打包签名
 - `AppIcon.icns` / `icon.swift` — 图标

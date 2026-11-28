@@ -110,6 +110,7 @@ extension Notification.Name {
     static let asusShowMain = Notification.Name("asusShowMain")
     static let asusVolumeUp = Notification.Name("asusVolumeUp")
     static let asusVolumeDown = Notification.Name("asusVolumeDown")
+    static let asusClipboard = Notification.Name("asusClipboard")
 }
 
 // MARK: - 全局热键（Fn 键被 EC/ATKD 层消费，故用可达的 ⌃⌥ 组合）
@@ -178,6 +179,7 @@ final class CarbonHotkeys {
         reg(125, UInt32(controlKey | optionKey), "ctrl+opt+down bright-", .asusBrightDown)
         reg(124, UInt32(controlKey | optionKey), "ctrl+opt+right mode+", .asusFanUp)
         reg(123, UInt32(controlKey | optionKey), "ctrl+opt+left mode-", .asusFanDown)
+        reg(9, UInt32(controlKey | optionKey), "ctrl+opt+V clipboard", .asusClipboard)
 
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { (_, event, _) -> OSStatus in
@@ -702,6 +704,7 @@ struct ContentView: View {
             displaySection
             soundSection
             keyboardSection
+            ClipboardSettingsSection()
             batterySection
             systemSection
             startupSection
@@ -992,6 +995,11 @@ struct StatusBarPanel: View {
                     Text("100%").tag(100); Text("80%").tag(80); Text("60%").tag(60)
                 }.pickerStyle(.segmented).labelsHidden()
             }
+            group("剪贴板") {
+                Button { ClipPanelController.shared.toggle() } label: {
+                    Label("剪贴板历史 ⌃⌥V", systemImage: "doc.on.clipboard").font(.system(size: 11)).frame(maxWidth: .infinity)
+                }.buttonStyle(.bordered).controlSize(.small)
+            }
             Divider()
             HStack {
                 Button {
@@ -1061,6 +1069,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         nc.addObserver(forName: .asusBrightDown, object: nil, queue: .main) { _ in Monitor.shared.nudgeBrightness(-0.06) }
         nc.addObserver(forName: .asusFanUp, object: nil, queue: .main) { _ in Monitor.shared.setMode(min(2, Monitor.shared.mode + 1)) }
         nc.addObserver(forName: .asusFanDown, object: nil, queue: .main) { _ in Monitor.shared.setMode(max(0, Monitor.shared.mode - 1)) }
+        // 剪贴板历史：轮询捕获 + 快速面板热键
+        ClipStore.shared.start()
+        nc.addObserver(forName: .asusClipboard, object: nil, queue: .main) { _ in ClipPanelController.shared.toggle() }
         NotificationCenter.default.addObserver(self, selector: #selector(windowDidBecomeMain(_:)),
                                                name: NSWindow.didBecomeMainNotification, object: nil)
     }
@@ -1081,7 +1092,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.post(name: .asusShowMain, object: nil)
         return true
     }
-    func applicationWillTerminate(_ n: Notification) { OverlayDimmer.shared.reset() }
+    func applicationWillTerminate(_ n: Notification) { OverlayDimmer.shared.reset(); ClipStore.shared.flush() }
 }
 
 @main
