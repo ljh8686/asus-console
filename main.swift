@@ -6,6 +6,7 @@ import IOKit.ps
 import Combine
 import CoreGraphics
 import QuartzCore
+import Carbon
 
 // =====================================================================
 //  ASUS 控制台（原生 macOS）
@@ -124,13 +125,15 @@ func hotkeyCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent, r
         let f = event.flags
         let ctrl = f.contains(.maskControl)
         let opt = f.contains(.maskAlternate)
-        let kc = event.getIntegerValueField(.keyboardEventKeycode)
-        if ctrl && opt {
-            if kc == 126 { DispatchQueue.main.async { NotificationCenter.default.post(name: .asusBrightUp, object: nil) }; hotLog("KEY ctrl+opt+up -> bright+") }
-            else if kc == 125 { DispatchQueue.main.async { NotificationCenter.default.post(name: .asusBrightDown, object: nil) }; hotLog("KEY ctrl+opt+down -> bright-") }
-            else if kc == 124 { DispatchQueue.main.async { NotificationCenter.default.post(name: .asusFanUp, object: nil) }; hotLog("KEY ctrl+opt+right -> mode+") }
-            else if kc == 123 { DispatchQueue.main.async { NotificationCenter.default.post(name: .asusFanDown, object: nil) }; hotLog("KEY ctrl+opt+left -> mode-") }
+        let fn = f.contains(.maskSecondaryFn)
+        let kc = Int(event.getIntegerValueField(.keyboardEventKeycode))
+        // 诊断：记录功能键/组合键实际键码，便于确认 F4 / F5 的真实 keyCode
+        if [118, 96, 122, 120, 123, 124, 125, 126].contains(kc) || (ctrl && opt) {
+            hotLog("KEYDOWN kc=\(kc) ctrl=\(ctrl) opt=\(opt) fn=\(fn)")
         }
+        // F4 = 降低亮度，F5 = 增加亮度；⌃⌥↑↓←→ 为组合键。
+        // 全局快捷键实际由 CarbonHotkeys（RegisterEventHotKey）处理，无需辅助功能/输入监控权限。
+        // 此处仅保留诊断日志（见上），不再重复触发动作，避免双触发。
     }
     return Unmanaged.passUnretained(event)
 }
@@ -148,6 +151,49 @@ final class HotkeyTap {
         CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
         CGEvent.tapEnable(tap: t, enable: true)
         hotLog("HOTKEY_TAP_OK")
+    }
+}
+
+// MARK: - Carbon 全局热键（RegisterEventHotKey，无需辅助功能/输入监控权限）
+// F4 = 降低亮度，F5 = 增加亮度；⌃⌥↑↓ 亮度，⌃⌥←→ 性能模式
+final class CarbonHotkeys {
+    static let shared = CarbonHotkeys()
+    private var refs: [EventHotKeyRef?] = []
+    private struct Action { let name: String; let note: Notification.Name }
+    private var actions: [UInt32: Action] = [:]
+
+    func start() {
+        var idx: UInt32 = 1
+        func reg(_ code: UInt32, _ mods: UInt32, _ name: String, _ note: Notification.Name) {
+            let gid = EventHotKeyID(signature: OSType(0x41535553), id: idx)
+            var r: EventHotKeyRef?
+            let st = RegisterEventHotKey(code, mods, gid, GetApplicationEventTarget(), 0, &r)
+            hotLog("CARBON reg \(name) code=\(code) mods=\(mods) id=\(idx) status=\(st)")
+            if st == noErr { refs.append(r); actions[idx] = Action(name: name, note: note) }
+            idx += 1
+        }
+        reg(118, 0, "F4 bright-", .asusBrightDown)
+        reg(96, 0, "F5 bright+", .asusBrightUp)
+        reg(126, UInt32(controlKey | optionKey), "ctrl+opt+up bright+", .asusBrightUp)
+        reg(125, UInt32(controlKey | optionKey), "ctrl+opt+down bright-", .asusBrightDown)
+        reg(124, UInt32(controlKey | optionKey), "ctrl+opt+right mode+", .asusFanUp)
+        reg(123, UInt32(controlKey | optionKey), "ctrl+opt+left mode-", .asusFanDown)
+
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { (_, event, _) -> OSStatus in
+            var hk = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                              nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
+            CarbonHotkeys.shared.fire(id: hk.id)
+            return noErr
+        }, 1, &spec, nil, nil)
+        hotLog("CARBON_READY")
+    }
+
+    func fire(id: UInt32) {
+        guard let a = actions[id] else { return }
+        hotLog("CARBON FIRE \(a.name)")
+        DispatchQueue.main.async { NotificationCenter.default.post(name: a.note, object: nil) }
     }
 }
 
@@ -665,10 +711,10 @@ struct ContentView: View {
         .formStyle(.grouped)
         .frame(minWidth: 430, minHeight: 560)
         .onAppear { mon.refreshVolume(); OverlayDimmer.shared.apply(level: Float(mon.level), warm: Float(mon.warm)) }
-        .onReceive(NotificationCenter.default.publisher(for: .asusBrightUp)) { _ in mon.nudgeBrightness(+0.06); flash("亮度 \(Int(mon.level*100))%") }
-        .onReceive(NotificationCenter.default.publisher(for: .asusBrightDown)) { _ in mon.nudgeBrightness(-0.06); flash("亮度 \(Int(mon.level*100))%") }
-        .onReceive(NotificationCenter.default.publisher(for: .asusFanUp)) { _ in mon.setMode(min(2, mon.mode+1)); flash("模式 \(M.names[min(2,mon.mode)])") }
-        .onReceive(NotificationCenter.default.publisher(for: .asusFanDown)) { _ in mon.setMode(max(0, mon.mode-1)); flash("模式 \(M.names[min(2,mon.mode)])") }
+        .onReceive(NotificationCenter.default.publisher(for: .asusBrightUp)) { _ in flash("亮度 \(Int(mon.level*100))%") }
+        .onReceive(NotificationCenter.default.publisher(for: .asusBrightDown)) { _ in flash("亮度 \(Int(mon.level*100))%") }
+        .onReceive(NotificationCenter.default.publisher(for: .asusFanUp)) { _ in flash("模式 \(M.names[min(2,mon.mode)])") }
+        .onReceive(NotificationCenter.default.publisher(for: .asusFanDown)) { _ in flash("模式 \(M.names[min(2,mon.mode)])") }
         .overlay(alignment: .top) { toastView }
     }
 
@@ -736,7 +782,7 @@ struct ContentView: View {
         } header: {
             Text("显示")
         } footer: {
-            Text("软件覆盖层调光，物理可见、免重启，关闭窗口即恢复。⌃⌥↑ / ↓ 调亮度。")
+            Text("软件覆盖层调光，物理可见、免重启，关闭窗口即恢复。F4 / F5（或 ⌃⌥↑ / ↓）调亮度。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }
@@ -1007,7 +1053,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         Monitor.shared.applySavedOnLaunch()
         Monitor.shared.enforceTakeover()
         HotkeyTap.shared.start()
+        CarbonHotkeys.shared.start()
         HIDConsumerTap.shared.start()
+        // 全局快捷键动作：常驻处理，不依赖窗口是否打开（之前挂在窗口视图上，窗口关闭即失效）
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: .asusBrightUp, object: nil, queue: .main) { _ in Monitor.shared.nudgeBrightness(+0.06) }
+        nc.addObserver(forName: .asusBrightDown, object: nil, queue: .main) { _ in Monitor.shared.nudgeBrightness(-0.06) }
+        nc.addObserver(forName: .asusFanUp, object: nil, queue: .main) { _ in Monitor.shared.setMode(min(2, Monitor.shared.mode + 1)) }
+        nc.addObserver(forName: .asusFanDown, object: nil, queue: .main) { _ in Monitor.shared.setMode(max(0, Monitor.shared.mode - 1)) }
         NotificationCenter.default.addObserver(self, selector: #selector(windowDidBecomeMain(_:)),
                                                name: NSWindow.didBecomeMainNotification, object: nil)
     }
