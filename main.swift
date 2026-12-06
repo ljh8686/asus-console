@@ -111,6 +111,7 @@ extension Notification.Name {
     static let asusVolumeUp = Notification.Name("asusVolumeUp")
     static let asusVolumeDown = Notification.Name("asusVolumeDown")
     static let asusClipboard = Notification.Name("asusClipboard")
+    static let asusModeCycle = Notification.Name("asusModeCycle")
 }
 
 // MARK: - 全局热键（Fn 键被 EC/ATKD 层消费，故用可达的 ⌃⌥ 组合）
@@ -162,6 +163,7 @@ final class CarbonHotkeys {
     private var refs: [EventHotKeyRef?] = []
     private struct Action { let name: String; let note: Notification.Name }
     private var actions: [UInt32: Action] = [:]
+    private var modeRef: EventHotKeyRef?
 
     func start() {
         var idx: UInt32 = 1
@@ -180,6 +182,7 @@ final class CarbonHotkeys {
         reg(124, UInt32(controlKey | optionKey), "ctrl+opt+right mode+", .asusFanUp)
         reg(123, UInt32(controlKey | optionKey), "ctrl+opt+left mode-", .asusFanDown)
         reg(9, UInt32(controlKey | optionKey), "ctrl+opt+V clipboard", .asusClipboard)
+        registerModeHotkey()
 
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { (_, event, _) -> OSStatus in
@@ -190,6 +193,18 @@ final class CarbonHotkeys {
             return noErr
         }, 1, &spec, nil, nil)
         hotLog("CARBON_READY")
+    }
+
+    /// 注册/重注册「切换性能模式」快捷键（可在界面自定义，存 UserDefaults）
+    func registerModeHotkey() {
+        if let r = modeRef { UnregisterEventHotKey(r); modeRef = nil }
+        let code = UInt32(HotkeyStore.keyCode)
+        let mods = UInt32(HotkeyStore.mods)
+        let gid = EventHotKeyID(signature: OSType(0x41535553), id: 100)
+        var r: EventHotKeyRef?
+        let st = RegisterEventHotKey(code, mods, gid, GetApplicationEventTarget(), 0, &r)
+        hotLog("CARBON reg mode-cycle code=\(code) mods=\(mods) status=\(st)")
+        if st == noErr { modeRef = r; actions[100] = Action(name: "mode cycle", note: .asusModeCycle) }
     }
 
     func fire(id: UInt32) {
@@ -502,7 +517,9 @@ final class Monitor: ObservableObject {
         let c = min(2, max(0, v))
         mode = c; ud.set(c, forKey: "mode")
         let ok = wmi.setThermal(ModeMap.fw(c)); asusDbg("SETMODE ui=\(v)->fw\(ModeMap.fw(c)) ok=\(ok)"); MHelperPrefs.sync(mode: ModeMap.fw(c)); driverMode = c
+        ModeHUDController.shared.show(mode: c)
     }
+    func cycleMode() { setMode((min(2, max(0, mode)) + 1) % 3) }
     func setKbd(_ v: Int) {
         let c = min(3, max(0, v))
         kbd = c; ud.set(c, forKey: "kbd")
@@ -607,10 +624,10 @@ final class Monitor: ObservableObject {
 }
 
 // MARK: - 自定义模式图标（单色模板，贴合系统菜单栏；按用户指定形状绘制）
-func modeGlyph(_ index: Int, size: CGFloat = 18) -> NSImage {
+func modeGlyph(_ index: Int, size: CGFloat = 18, color: NSColor = .black, template: Bool = true) -> NSImage {
     let img = NSImage(size: NSSize(width: size, height: size))
     img.lockFocus()
-    NSColor.black.setStroke(); NSColor.black.setFill()
+    color.setStroke(); color.setFill()
     let w = size, h = size
     switch index {
     case 0: // 静音：三条横线
@@ -639,7 +656,7 @@ func modeGlyph(_ index: Int, size: CGFloat = 18) -> NSImage {
         inner.close(); inner.fill()
     }
     img.unlockFocus()
-    img.isTemplate = true
+    img.isTemplate = template
     return img
 }
 
@@ -650,6 +667,133 @@ enum M {
     // 状态栏图标由 modeGlyph() 自定义绘制：三条横线 / 圆圈+圆点 / 镂空三角+小三角
     static let detail = ["低功耗 · 风扇最安静", "日常均衡 · 风扇自适应", "满血性能 · 风扇最激进"]
     static let kbdNames = ["关", "低", "中", "高"]
+}
+
+// MARK: - 性能模式快捷键（可自定义）
+enum HotkeyStore {
+    static let defKeyCode = 35   // P
+    static let defMods = Int(controlKey | optionKey)
+    static var keyCode: Int { (UserDefaults.standard.object(forKey: "modeHotkeyKeyCode") as? Int) ?? defKeyCode }
+    static var mods: Int { (UserDefaults.standard.object(forKey: "modeHotkeyMods") as? Int) ?? defMods }
+    static var display: String { UserDefaults.standard.string(forKey: "modeHotkeyDisplay") ?? "⌃⌥P" }
+    static func save(keyCode: Int, mods: Int, display: String) {
+        let d = UserDefaults.standard
+        d.set(keyCode, forKey: "modeHotkeyKeyCode"); d.set(mods, forKey: "modeHotkeyMods"); d.set(display, forKey: "modeHotkeyDisplay")
+    }
+    static func carbonMods(from f: NSEvent.ModifierFlags) -> Int {
+        var m = 0
+        if f.contains(.control) { m |= Int(controlKey) }
+        if f.contains(.option) { m |= Int(optionKey) }
+        if f.contains(.shift) { m |= Int(shiftKey) }
+        if f.contains(.command) { m |= Int(cmdKey) }
+        return m
+    }
+}
+
+// MARK: - 前端状态 HUD（切换性能模式时在屏幕最前显示）
+struct ModeHUDView: View {
+    let mode: Int
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(nsImage: modeGlyph(mode, size: 44, color: .white, template: false))
+                .frame(width: 44, height: 44)
+            Text(M.names[min(2, max(0, mode))] + "模式")
+                .font(.system(size: 22, weight: .semibold)).foregroundStyle(.white)
+            Text(M.detail[min(2, max(0, mode))])
+                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.78))
+        }
+        .padding(.horizontal, 30).padding(.vertical, 22)
+        .frame(width: 260, height: 150)
+        .background(RoundedRectangle(cornerRadius: 22).fill(Color(red: 0.11, green: 0.11, blue: 0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.white.opacity(0.14), lineWidth: 1))
+    }
+}
+
+final class ModeHUDController {
+    static let shared = ModeHUDController()
+    private var panel: NSPanel?
+    private var hideWork: DispatchWorkItem?
+    func show(mode: Int) { DispatchQueue.main.async { self.present(mode) } }
+    private func present(_ mode: Int) {
+        let host = NSHostingView(rootView: ModeHUDView(mode: mode))
+        let size = NSSize(width: 260, height: 150)
+        host.frame = NSRect(origin: .zero, size: size)
+        if panel == nil {
+            let p = NSPanel(contentRect: NSRect(origin: .zero, size: size),
+                            styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = true
+            p.level = .screenSaver
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            p.ignoresMouseEvents = true
+            p.hidesOnDeactivate = false
+            p.animationBehavior = .none
+            panel = p
+        }
+        guard let p = panel else { return }
+        p.contentView = host
+        p.setContentSize(size)
+        let mouse = NSEvent.mouseLocation
+        let scr = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main ?? NSScreen.screens[0]
+        let f = scr.frame
+        p.setFrameOrigin(NSPoint(x: f.midX - size.width/2, y: f.midY - size.height/2))
+        p.alphaValue = 0
+        p.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in ctx.duration = 0.15; p.animator().alphaValue = 1 }
+        hideWork?.cancel()
+        let w = DispatchWorkItem {
+            NSAnimationContext.runAnimationGroup({ ctx in ctx.duration = 0.3; p.animator().alphaValue = 0 }, completionHandler: { p.orderOut(nil) })
+        }
+        hideWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: w)
+    }
+}
+
+// MARK: - 快捷键录制控件
+struct ShortcutRecorder: View {
+    @State private var recording = false
+    @State private var monitor: Any?
+    @State private var display = HotkeyStore.display
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(recording ? "请按下快捷键…" : display)
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(recording ? Color.secondary : Color.primary)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7).fill(.quaternary))
+            Button(recording ? "取消" : "录制") { recording ? stop() : start() }
+                .buttonStyle(.bordered).controlSize(.small)
+        }
+        .onDisappear { stop() }
+    }
+    private func start() {
+        recording = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { e in
+            if e.keyCode == 53 { stop(); return nil }
+            let f = e.modifierFlags.intersection([.control, .option, .command, .shift])
+            guard f.contains(.control) || f.contains(.option) || f.contains(.command) else {
+                NSSound.beep(); return nil
+            }
+            var s = ""
+            if f.contains(.control) { s += "⌃" }
+            if f.contains(.option) { s += "⌥" }
+            if f.contains(.shift) { s += "⇧" }
+            if f.contains(.command) { s += "⌘" }
+            let chars = (e.charactersIgnoringModifiers ?? "").uppercased()
+            s += chars.isEmpty ? "?" : chars
+            HotkeyStore.save(keyCode: Int(e.keyCode), mods: HotkeyStore.carbonMods(from: f), display: s)
+            display = s
+            CarbonHotkeys.shared.registerModeHotkey()
+            stop()
+            return nil
+        }
+    }
+    private func stop() {
+        recording = false
+        if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
+    }
 }
 
 // MARK: - 复用的小组件
@@ -717,6 +861,7 @@ struct ContentView: View {
         Form {
             hero
             performanceSection
+            shortcutSection
             displaySection
             soundSection
             keyboardSection
@@ -776,8 +921,18 @@ struct ContentView: View {
         } header: {
             Text("性能与风扇")
         } footer: {
-            Text("风扇曲线随模式切换（WMI sSetThermal 0/1/2）。快捷键 ⌃⌥← / →。状态栏图标会随当前模式变化。")
+            Text("风扇曲线随模式切换（WMI sSetThermal）。切换性能模式的快捷键可在下方自定义；⌃⌥← / → 可直接上一档 / 下一档；每次切换屏幕正中会显示当前状态。")
                 .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private var shortcutSection: some View {
+        Section {
+            LabeledContent("切换性能模式") { ShortcutRecorder() }
+            Text("默认 ⌃⌥P：每按一次在 静音 → 均衡 → 性能 之间循环。点「录制」后按下你想要的组合键（需含 ⌃ / ⌥ / ⌘），Esc 取消。⌃⌥← / → 仍可直接切上一档 / 下一档。")
+                .font(.caption2).foregroundStyle(.secondary)
+        } header: {
+            Text("快捷键")
         }
     }
 
@@ -1085,6 +1240,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         nc.addObserver(forName: .asusBrightDown, object: nil, queue: .main) { _ in Monitor.shared.nudgeBrightness(-0.06) }
         nc.addObserver(forName: .asusFanUp, object: nil, queue: .main) { _ in Monitor.shared.setMode(min(2, Monitor.shared.mode + 1)) }
         nc.addObserver(forName: .asusFanDown, object: nil, queue: .main) { _ in Monitor.shared.setMode(max(0, Monitor.shared.mode - 1)) }
+        nc.addObserver(forName: .asusModeCycle, object: nil, queue: .main) { _ in Monitor.shared.cycleMode() }
         // 剪贴板历史：轮询捕获 + 快速面板热键
         ClipStore.shared.start()
         nc.addObserver(forName: .asusClipboard, object: nil, queue: .main) { _ in ClipPanelController.shared.toggle() }
