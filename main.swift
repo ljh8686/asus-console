@@ -1119,7 +1119,6 @@ struct ContentView: View {
 // MARK: - 状态栏下拉面板（原生 Control Center 风格）
 struct StatusBarPanel: View {
     @ObservedObject var mon: Monitor
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1174,10 +1173,7 @@ struct StatusBarPanel: View {
             Divider()
             HStack {
                 Button {
-                    NSApp.activate(ignoringOtherApps: true)
-                    if let w = NSApp.windows.first(where: { !($0 is OverlayWindow) && $0.isVisible }) {
-                        w.level = .normal; w.makeKeyAndOrderFront(nil)
-                    } else { openWindow(id: "main") }
+                    MainWindowController.shared.show()
                 } label: { Text("打开控制台").font(.system(size: 11, weight: .semibold)) }
                     .buttonStyle(.borderless)
                 Spacer()
@@ -1205,13 +1201,42 @@ struct StatusBarPanel: View {
 // MARK: - 菜单栏图标：每种性能模式一个独立图标 + 名称
 struct MenuBarLabel: View {
     @ObservedObject var mon: Monitor
-    @Environment(\.openWindow) private var openWindow
     var body: some View {
         Image(nsImage: modeGlyph(min(2, max(0, mon.mode))))
             .renderingMode(.template)
         .onReceive(NotificationCenter.default.publisher(for: .asusShowMain)) { _ in
-            NSApp.activate(ignoringOtherApps: true)
-            openWindow(id: "main")
+            MainWindowController.shared.show()
+        }
+    }
+}
+
+// MARK: - 主窗口控制器（不依赖 SwiftUI WindowGroup，菜单栏 App 也能可靠弹出）
+final class MainWindowController {
+    static let shared = MainWindowController()
+    private var window: NSWindow?
+    func show() {
+        if window == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 760),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                             backing: .buffered, defer: false)
+            w.title = "ASUS 控制台"
+            w.isReleasedWhenClosed = false
+            w.minSize = NSSize(width: 520, height: 600)
+            w.contentView = NSHostingView(rootView: ContentView())
+            window = w
+        }
+        guard let w = window else { return }
+        if !w.isVisible {
+            let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+            let h = min(760, vis.height - 40)
+            let ww: CGFloat = 560
+            w.setFrame(NSRect(x: vis.midX - ww/2, y: vis.midY - h/2, width: ww, height: h), display: false)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+        // 关闭菜单栏下拉面板等临时窗口，避免挡住刚打开的控制台
+        for other in NSApp.windows where other !== w && other.isVisible && !(other is OverlayWindow) {
+            other.orderOut(nil)
         }
     }
 }
@@ -1271,11 +1296,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 struct AsusConsoleApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     var body: some Scene {
-        WindowGroup("ASUS 控制台", id: "main") { ContentView() }
-            .windowResizability(.contentMinSize)
-            .defaultSize(width: 560, height: 760)
-            .defaultLaunchBehavior(.suppressed)
-            .commands { CommandGroup(replacing: .newItem) {} }
         MenuBarExtra {
             StatusBarPanel(mon: Monitor.shared)
         } label: {
